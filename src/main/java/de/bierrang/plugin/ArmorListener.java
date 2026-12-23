@@ -1,269 +1,342 @@
 package de.bierrang.plugin;
 
-import org.bukkit.*;
+import com.destroystokyo.paper.event.player.PlayerArmorChangeEvent;
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.block.Block;
-import org.bukkit.block.Container;
+import org.bukkit.block.TileState;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.player.PlayerExpChangeEvent;
-import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.inventory.AnvilInventory;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.inventory.EquipmentSlotGroup;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
+import org.bukkit.inventory.meta.ItemMeta;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class ArmorListener implements Listener {
 
+    private static final List<String> EQUIPMENT_SUFFIXES = List.of(
+            "_HELMET", "_CHESTPLATE", "_LEGGINGS", "_BOOTS",
+            "_SWORD", "_AXE", "_PICKAXE", "_SHOVEL", "_HOE");
+
     private final BierRuestung plugin;
-    private final Map<UUID, String> activeModes = new HashMap<>();
+    private final Set<UUID> exploding = new HashSet<>();
 
     public ArmorListener(BierRuestung plugin) {
         this.plugin = plugin;
     }
 
-    @EventHandler
-    public void onAnvil(InventoryClickEvent e) {
-        if (e.getInventory().getType() != InventoryType.ANVIL) return;
-        if (!(e.getWhoClicked() instanceof Player p)) return;
-        AnvilInventory anvil = (AnvilInventory) e.getInventory();
-        ItemStack result = anvil.getItem(2);
-
-        if (result != null && isBeaconItem(result)) {
-            if (!p.hasPermission("bierarmor.admin")) {
-                e.setCancelled(true);
-                p.sendMessage(ChatColor.RED + "Nur Admins dürfen Beacon Items verzaubern!");
-                p.playSound(p.getLocation(), Sound.BLOCK_ANVIL_BREAK, 1, 1);
-            }
-        }
-    }
+    // ---------- Amboss ----------
 
     @EventHandler(priority = EventPriority.HIGH)
+    public void onAnvil(PrepareAnvilEvent e) {
+        ItemStack base = e.getInventory().getFirstItem();
+        ItemStack addition = e.getInventory().getSecondItem();
+        if (base == null || addition == null) return;
+        if (!(e.getView().getPlayer() instanceof Player p)) return;
+
+        if (armors().isBeaconItem(base) && !p.hasPermission("bierarmor.admin")) {
+            e.setResult(null);
+            return;
+        }
+
+        if (addition.getType() != Material.ENCHANTED_BOOK || !isEquipment(base.getType())) return;
+
+        ItemStack result = base.clone();
+        boolean added = false;
+        for (String id : ArmorManager.ENCHANTS.keySet()) {
+            if (armors().hasEnchant(addition, id)) {
+                added |= armors().applySpecialEnchant(result, id, 1);
+            }
+        }
+        if (!added) return;
+
+        e.setResult(result);
+        e.getInventory().setRepairCost(5);
+    }
+
+    private boolean isEquipment(Material type) {
+        return EQUIPMENT_SUFFIXES.stream().anyMatch(type.name()::endsWith);
+    }
+
+    // ---------- Kampf ----------
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageByEntityEvent e) {
         if (!(e.getDamager() instanceof Player p)) return;
-        if (!(e.getEntity() instanceof LivingEntity target)) return;
+        if (!(e.getEntity() instanceof LivingEntity target) || target instanceof ArmorStand) return;
+        if (e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
+                && e.getCause() != EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK) return;
 
-        ItemStack mainHand = p.getInventory().getItemInMainHand();
-        List<ItemStack> itemsToCheck = new ArrayList<>(Arrays.asList(p.getInventory().getArmorContents()));
-        itemsToCheck.add(mainHand);
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        double baseDamage = e.getDamage();
 
-        for (ItemStack item : itemsToCheck) {
-            if (item == null || item.getType().isAir()) continue;
-
-            if (hasEnchant(item, "vampire")) {
-                double heal = e.getDamage() * 0.25;
-                double max = p.getAttribute(Attribute.GENERIC_MAX_HEALTH).getValue();
-                p.setHealth(Math.min(p.getHealth() + heal, max));
-                p.spawnParticle(Particle.HEART, p.getLocation().add(0, 1, 0), 3);
-            }
-
-            if (hasEnchant(item, "giant")) {
-                e.setDamage(e.getDamage() * 1.25);
-            }
-
-            if (hasEnchant(item, "blitz")) {
-                if (new Random().nextDouble() < 0.15) {
-                    target.getWorld().strikeLightningEffect(target.getLocation());
-                    target.damage(5.0);
-                }
-            }
-
-            if (hasEnchant(item, "gift")) {
-                target.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 100, 1, false, true, true));
-            }
-
-            if (hasEnchant(item, "gier")) {
-                if (new Random().nextDouble() < 0.10) {
-                    double amount = 10.0 + (new Random().nextDouble() * 20.0);
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "eco give " + p.getName() + " " + (int)amount);
-                    p.sendMessage(ChatColor.GOLD + "+" + (int)amount + " Coins (Gier)");
-                }
+        if (has(p, "giant")) {
+            e.setDamage(e.getDamage() * 1.25);
+        }
+        if (has(p, "blitz") && random.nextDouble() < 0.15) {
+            target.getWorld().strikeLightningEffect(target.getLocation());
+            e.setDamage(e.getDamage() + 5.0);
+        }
+        if (has(p, "vampire") && p.getHealth() > 0) {
+            double max = p.getAttribute(Attribute.GENERIC_MAX_HEALTH).getValue();
+            p.setHealth(Math.min(p.getHealth() + baseDamage * 0.25, max));
+            p.spawnParticle(Particle.HEART, p.getLocation().add(0, 1, 0), 3);
+        }
+        if (has(p, "gift")) {
+            target.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                    org.bukkit.potion.PotionEffectType.POISON, 100, 1, false, true, true));
+        }
+        if (has(p, "gier") && random.nextDouble() < 0.10) {
+            int amount = random.nextInt(10, 31);
+            if (Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "eco give " + p.getName() + " " + amount)) {
+                p.sendMessage(ChatColor.GOLD + "+" + amount + " Coins (Gier)");
             }
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
+    // ---------- Abbauen ----------
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent e) {
-        if (e.isCancelled()) return;
         Player p = e.getPlayer();
-        Block block = e.getBlock();
-        
-        ItemStack handItem = p.getInventory().getItemInMainHand();
-        List<ItemStack> itemsToCheck = new ArrayList<>(Arrays.asList(p.getInventory().getArmorContents()));
-        itemsToCheck.add(handItem);
 
-        boolean hasTelekinese = false;
-        boolean hasSchmelzen = false;
-        boolean hasExplosiv = false;
-
-        for(ItemStack item : itemsToCheck) {
-            if (item == null) continue;
-            if (hasEnchant(item, "telekinese")) hasTelekinese = true;
-            if (hasEnchant(item, "schmelzen")) hasSchmelzen = true;
-            if (hasEnchant(item, "explosiv")) hasExplosiv = true;
+        if ((has(p, "telekinese") || has(p, "schmelzen")) && e.getExpToDrop() > 0) {
+            p.giveExp(e.getExpToDrop(), true);
+            e.setExpToDrop(0);
         }
 
-        if (!hasTelekinese && !hasSchmelzen && !hasExplosiv) return;
-        if (block.getState() instanceof Container) return;
+        if (!has(p, "explosiv") || exploding.contains(p.getUniqueId())) return;
 
-        if (hasExplosiv) {
-            int radius = 1;
-            for (int x = -radius; x <= radius; x++) {
-                for (int y = -radius; y <= radius; y++) {
-                    for (int z = -radius; z <= radius; z++) {
+        Block center = e.getBlock();
+        exploding.add(p.getUniqueId());
+        try {
+            for (int x = -1; x <= 1; x++) {
+                for (int y = -1; y <= 1; y++) {
+                    for (int z = -1; z <= 1; z++) {
                         if (x == 0 && y == 0 && z == 0) continue;
-                        
-                        Location loc = block.getLocation().clone().add(x, y, z);
-                        Block relative = loc.getBlock();
-                        
-                        if (relative.getType() != Material.AIR && relative.getType().getHardness() >= 0) {
-                            if (hasSchmelzen) {
-                                dropSmelted(p, relative);
-                            } else if (hasTelekinese) {
-                                dropToInv(p, relative);
-                            } else {
-                                relative.breakNaturally(p.getInventory().getItemInMainHand());
-                            }
-                            relative.setType(Material.AIR);
-                        }
+                        Block block = center.getRelative(x, y, z);
+                        if (block.getType().isAir() || block.isLiquid()) continue;
+                        if (block.getType().getHardness() < 0) continue;
+                        if (block.getState() instanceof TileState) continue;
+                        // Löst ein eigenes BlockBreakEvent aus, Schutz-Plugins greifen also
+                        p.breakBlock(block);
                     }
                 }
             }
-        }
-
-        if (hasSchmelzen) {
-            dropSmelted(p, block);
-            e.setDropItems(false);
-            e.setExpToDrop(0);
-        } else if (hasTelekinese) {
-            dropToInv(p, block);
-            e.setDropItems(false);
-            p.giveExp(e.getExpToDrop());
-            e.setExpToDrop(0);
+        } finally {
+            exploding.remove(p.getUniqueId());
         }
     }
 
-    private void dropSmelted(Player p, Block block) {
-        Material type = block.getType();
-        ItemStack result = getSmeltedResult(type);
-        
-        if (result != null) {
-            HashMap<Integer, ItemStack> leftover = p.getInventory().addItem(result);
-            for (ItemStack drop : leftover.values()) block.getWorld().dropItemNaturally(block.getLocation(), drop);
-            p.giveExp(2); 
-        } else {
-            dropToInv(p, block);
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onDrop(BlockDropItemEvent e) {
+        Player p = e.getPlayer();
+        boolean smelt = has(p, "schmelzen");
+        boolean collect = smelt || has(p, "telekinese");
+        if (!collect || e.getBlockState() instanceof org.bukkit.block.Container) return;
+
+        Iterator<Item> items = e.getItems().iterator();
+        while (items.hasNext()) {
+            Item item = items.next();
+            ItemStack stack = item.getItemStack();
+
+            Material smelted = smelt ? smelted(stack.getType()) : null;
+            if (smelted != null) {
+                stack = new ItemStack(smelted, stack.getAmount());
+                p.giveExp(2);
+            }
+
+            HashMap<Integer, ItemStack> leftover = p.getInventory().addItem(stack);
+            if (leftover.isEmpty()) {
+                items.remove();
+            } else {
+                item.setItemStack(leftover.values().iterator().next());
+            }
         }
-        block.setType(Material.AIR);
     }
 
-    private void dropToInv(Player p, Block block) {
-        Collection<ItemStack> drops = block.getDrops(p.getInventory().getItemInMainHand());
-        if (!drops.isEmpty()) {
-            HashMap<Integer, ItemStack> leftover = p.getInventory().addItem(drops.toArray(new ItemStack[0]));
-            for (ItemStack drop : leftover.values()) block.getWorld().dropItemNaturally(block.getLocation(), drop);
-        }
-        block.setType(Material.AIR);
+    private Material smelted(Material type) {
+        return switch (type) {
+            case RAW_IRON -> Material.IRON_INGOT;
+            case RAW_GOLD -> Material.GOLD_INGOT;
+            case RAW_COPPER -> Material.COPPER_INGOT;
+            case ANCIENT_DEBRIS -> Material.NETHERITE_SCRAP;
+            default -> null;
+        };
     }
 
-    private ItemStack getSmeltedResult(Material ore) {
-        if (ore == Material.IRON_ORE || ore == Material.DEEPSLATE_IRON_ORE) return new ItemStack(Material.IRON_INGOT);
-        if (ore == Material.GOLD_ORE || ore == Material.DEEPSLATE_GOLD_ORE) return new ItemStack(Material.GOLD_INGOT);
-        if (ore == Material.COPPER_ORE || ore == Material.DEEPSLATE_COPPER_ORE) return new ItemStack(Material.COPPER_INGOT);
-        if (ore == Material.NETHER_GOLD_ORE) return new ItemStack(Material.GOLD_INGOT);
-        if (ore == Material.ANCIENT_DEBRIS) return new ItemStack(Material.NETHERITE_SCRAP);
-        return null;
-    }
+    // ---------- XP ----------
 
     @EventHandler
     public void onXP(PlayerExpChangeEvent e) {
-        Player p = e.getPlayer();
-        for (ItemStack item : p.getInventory().getArmorContents()) {
-            if (item != null && hasEnchant(item, "erfolg")) {
-                e.setAmount((int)(e.getAmount() * 1.5));
+        for (ItemStack item : e.getPlayer().getInventory().getArmorContents()) {
+            if (armors().hasEnchant(item, "erfolg")) {
+                e.setAmount((int) (e.getAmount() * 1.5));
                 return;
             }
         }
     }
 
+    // ---------- Set-Bonus ----------
+
     @EventHandler
-    public void onMove(PlayerMoveEvent e) {
-        Player p = e.getPlayer();
-        String currentMode = activeModes.getOrDefault(p.getUniqueId(), "none");
-        
-        // NEUE LOGIK: Prüft ob ALLE 4 Teile den Enchant haben
-        boolean hasGiant = hasFullSetEnchant(p, "giant");
-        boolean hasTank = hasFullSetEnchant(p, "tank");
-        
-        String newMode = "none";
-        if (hasGiant) newMode = "giant";
-        if (hasTank) newMode = "tank";
+    public void onArmorChange(PlayerArmorChangeEvent e) {
+        refreshLater(e.getPlayer());
+    }
 
-        if (!currentMode.equals(newMode)) {
-            resetAttributes(p);
-            
-            if (newMode.equals("giant")) applyGiantStats(p);
-            else if (newMode.equals("tank")) applyTankStats(p);
-            
-            activeModes.put(p.getUniqueId(), newMode);
+    @EventHandler
+    public void onJoin(PlayerJoinEvent e) {
+        for (ItemStack item : e.getPlayer().getInventory().getContents()) {
+            armors().upgradeSpeed(item);
+        }
+        refreshLater(e.getPlayer());
+    }
+
+    @EventHandler
+    public void onRespawn(PlayerRespawnEvent e) {
+        refreshLater(e.getPlayer());
+    }
+
+    private void refreshLater(Player p) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (p.isOnline()) refresh(p);
+        });
+    }
+
+    public void refresh(Player p) {
+        ItemStack[] armor = p.getInventory().getArmorContents();
+        boolean changed = false;
+        for (ItemStack item : armor) {
+            changed |= armors().upgradeSpeed(item);
+        }
+        if (changed) p.getInventory().setArmorContents(armor);
+
+        removeLegacyModifiers(p);
+
+        boolean tank = hasFullSet(p, "tank");
+        boolean giant = !tank && hasFullSet(p, "giant");
+
+        boolean newGiant = setBonus(p, Attribute.GENERIC_SCALE, "set_giant_scale",
+                0.4, AttributeModifier.Operation.ADD_SCALAR, giant);
+        setBonus(p, Attribute.GENERIC_MAX_HEALTH, "set_giant_health",
+                10, AttributeModifier.Operation.ADD_NUMBER, giant);
+        boolean newTank = setBonus(p, Attribute.GENERIC_MOVEMENT_SPEED, "set_tank_speed",
+                -0.3, AttributeModifier.Operation.ADD_SCALAR, tank);
+        setBonus(p, Attribute.GENERIC_ARMOR, "set_tank_armor",
+                10, AttributeModifier.Operation.ADD_NUMBER, tank);
+
+        if (newGiant) p.sendMessage(ChatColor.DARK_GREEN + "Set-Bonus aktiviert: Riese");
+        if (newTank) p.sendMessage(ChatColor.DARK_BLUE + "Set-Bonus aktiviert: Panzer");
+    }
+
+    public void removeBonuses(Player p) {
+        setBonus(p, Attribute.GENERIC_SCALE, "set_giant_scale", 0, AttributeModifier.Operation.ADD_SCALAR, false);
+        setBonus(p, Attribute.GENERIC_MAX_HEALTH, "set_giant_health", 0, AttributeModifier.Operation.ADD_NUMBER, false);
+        setBonus(p, Attribute.GENERIC_MOVEMENT_SPEED, "set_tank_speed", 0, AttributeModifier.Operation.ADD_SCALAR, false);
+        setBonus(p, Attribute.GENERIC_ARMOR, "set_tank_armor", 0, AttributeModifier.Operation.ADD_NUMBER, false);
+    }
+
+    /** Gibt true zurück, wenn der Bonus neu hinzugekommen ist. */
+    private boolean setBonus(Player p, Attribute attribute, String name, double amount,
+                             AttributeModifier.Operation operation, boolean active) {
+        AttributeInstance instance = p.getAttribute(attribute);
+        if (instance == null) return false;
+
+        NamespacedKey key = new NamespacedKey(plugin, name);
+        boolean present = false;
+        for (AttributeModifier modifier : new ArrayList<>(instance.getModifiers())) {
+            if (!modifier.getKey().equals(key)) continue;
+            if (active) present = true;
+            else instance.removeModifier(modifier);
+        }
+        if (!active || present) return false;
+
+        instance.addModifier(new AttributeModifier(key, amount, operation, EquipmentSlotGroup.ANY));
+        return true;
+    }
+
+    /** Entfernt die aufgestapelten Boni der alten Plugin-Version (zufällige UUID als Schlüssel). */
+    private void removeLegacyModifiers(Player p) {
+        removeLegacy(p, Attribute.GENERIC_SCALE, 0.4, AttributeModifier.Operation.ADD_SCALAR);
+        removeLegacy(p, Attribute.GENERIC_MAX_HEALTH, 10, AttributeModifier.Operation.ADD_NUMBER);
+        removeLegacy(p, Attribute.GENERIC_MOVEMENT_SPEED, -0.3, AttributeModifier.Operation.ADD_SCALAR);
+        removeLegacy(p, Attribute.GENERIC_ARMOR, 10, AttributeModifier.Operation.ADD_NUMBER);
+    }
+
+    private void removeLegacy(Player p, Attribute attribute, double amount, AttributeModifier.Operation operation) {
+        AttributeInstance instance = p.getAttribute(attribute);
+        if (instance == null) return;
+
+        // Modifier von getragenen Items nicht anfassen
+        Set<NamespacedKey> fromItems = new HashSet<>();
+        List<ItemStack> equipped = new ArrayList<>(Arrays.asList(p.getInventory().getArmorContents()));
+        equipped.add(p.getInventory().getItemInMainHand());
+        equipped.add(p.getInventory().getItemInOffHand());
+        for (ItemStack item : equipped) {
+            if (item == null || !item.hasItemMeta()) continue;
+            ItemMeta meta = item.getItemMeta();
+            if (meta.getAttributeModifiers(attribute) == null) continue;
+            meta.getAttributeModifiers(attribute).forEach(m -> fromItems.add(m.getKey()));
+        }
+
+        for (AttributeModifier modifier : new ArrayList<>(instance.getModifiers())) {
+            if (modifier.getAmount() == amount && modifier.getOperation() == operation
+                    && isUuid(modifier.getKey().getKey()) && !fromItems.contains(modifier.getKey())) {
+                instance.removeModifier(modifier);
+            }
         }
     }
 
-    private void applyGiantStats(Player p) {
-        AttributeInstance scale = p.getAttribute(Attribute.GENERIC_SCALE);
-        if (scale != null) {
-            scale.addModifier(new AttributeModifier(UUID.randomUUID(), "bier.giant", 0.4, AttributeModifier.Operation.ADD_SCALAR));
-        }
-        AttributeInstance health = p.getAttribute(Attribute.GENERIC_MAX_HEALTH);
-        if (health != null) {
-            health.addModifier(new AttributeModifier(UUID.randomUUID(), "bier.giant_hp", 10, AttributeModifier.Operation.ADD_NUMBER));
-        }
-        p.sendMessage(ChatColor.DARK_GREEN + "Set-Bonus aktiviert: Riese");
+    private boolean isUuid(String text) {
+        return text.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     }
 
-    private void applyTankStats(Player p) {
-        AttributeInstance speed = p.getAttribute(Attribute.GENERIC_MOVEMENT_SPEED);
-        if (speed != null) {
-            speed.addModifier(new AttributeModifier(UUID.randomUUID(), "bier.tank_slow", -0.3, AttributeModifier.Operation.ADD_SCALAR));
-        }
-        AttributeInstance armor = p.getAttribute(Attribute.GENERIC_ARMOR);
-        if (armor != null) {
-            armor.addModifier(new AttributeModifier(UUID.randomUUID(), "bier.tank_armor", 10, AttributeModifier.Operation.ADD_NUMBER));
-        }
-        p.sendMessage(ChatColor.DARK_BLUE + "Set-Bonus aktiviert: Panzer");
+    // ---------- Hilfen ----------
+
+    private ArmorManager armors() {
+        return plugin.getArmorManager();
     }
 
-    private void resetAttributes(Player p) {
-        AttributeInstance scale = p.getAttribute(Attribute.GENERIC_SCALE);
-        if (scale != null) scale.setBaseValue(1.0);
-    }
-
-    private boolean isBeaconItem(ItemStack item) {
-        if (item == null || !item.hasItemMeta()) return false;
-        return item.getItemMeta().getPersistentDataContainer().has(new NamespacedKey(plugin, "beacon_armor"), PersistentDataType.BYTE);
-    }
-
-    private boolean hasEnchant(ItemStack item, String id) {
-        if (item == null || !item.hasItemMeta()) return false;
-        return item.getItemMeta().getPersistentDataContainer().has(new NamespacedKey(plugin, "custom_enchant_" + id), PersistentDataType.INTEGER);
-    }
-
-    // NEUE METHODE: Prüft ob alle 4 Teile den Enchant haben
-    private boolean hasFullSetEnchant(Player p, String id) {
+    /** Effekt auf getragener Rüstung oder in der Haupthand, zählt nur einmal. */
+    private boolean has(Player p, String id) {
         for (ItemStack item : p.getInventory().getArmorContents()) {
-            if (!hasEnchant(item, id)) return false;
+            if (armors().hasEnchant(item, id)) return true;
+        }
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        return hand.getType() != Material.ENCHANTED_BOOK && armors().hasEnchant(hand, id);
+    }
+
+    private boolean hasFullSet(Player p, String id) {
+        for (ItemStack item : p.getInventory().getArmorContents()) {
+            if (!armors().hasEnchant(item, id)) return false;
         }
         return true;
     }
