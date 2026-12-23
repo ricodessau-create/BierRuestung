@@ -7,6 +7,7 @@ public class BierRuestung extends JavaPlugin {
     private static BierRuestung instance;
     private ArmorManager armorManager;
     private ArmorGUI armorGUI;
+    private ArmorListener armorListener;
 
     @Override
     public void onEnable() {
@@ -15,16 +16,25 @@ public class BierRuestung extends JavaPlugin {
 
         armorManager = new ArmorManager(this);
         armorGUI = new ArmorGUI(this);
+        armorListener = new ArmorListener(this);
 
         getCommand("armorGUI").setExecutor(new ArmorGUICommand(this));
         getCommand("beaconbook").setExecutor(new BookCommand(this));
-        
-        getServer().getPluginManager().registerEvents(new ArmorListener(this), this);
+
+        getServer().getPluginManager().registerEvents(armorListener, this);
         getServer().getPluginManager().registerEvents(armorGUI, this);
 
         RecipeManager.registerRecipes(this);
+        getServer().getOnlinePlayers().forEach(armorListener::refresh);
 
-        getLogger().info("BierRuestung v1.1.0 geladen!");
+        getLogger().info("BierRuestung v" + getPluginMeta().getVersion() + " geladen!");
+    }
+
+    @Override
+    public void onDisable() {
+        if (armorListener != null) {
+            getServer().getOnlinePlayers().forEach(armorListener::removeBonuses);
+        }
     }
 
     public static BierRuestung getInstance() { return instance; }
