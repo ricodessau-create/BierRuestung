@@ -20,6 +20,8 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDropItemEvent;
+import org.bukkit.event.enchantment.EnchantItemEvent;
+import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
@@ -78,6 +80,20 @@ public class ArmorListener implements Listener {
 
         e.setResult(result);
         e.getInventory().setRepairCost(5);
+    }
+
+    @EventHandler
+    public void onPrepareEnchant(PrepareItemEnchantEvent e) {
+        if (isLocked(e.getEnchanter(), e.getItem())) e.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onEnchant(EnchantItemEvent e) {
+        if (isLocked(e.getEnchanter(), e.getItem())) e.setCancelled(true);
+    }
+
+    private boolean isLocked(Player p, ItemStack item) {
+        return armors().isBeaconItem(item) && !p.hasPermission("bierarmor.admin");
     }
 
     private boolean isEquipment(Material type) {
